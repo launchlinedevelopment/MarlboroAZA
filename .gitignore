@@ -1,0 +1,8 @@
+data/
+.env
+node_modules/
+*.sqlite*
+.DS_Store
+.env.*
+!.env.example
+.vercel/
