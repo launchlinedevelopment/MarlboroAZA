@@ -29,6 +29,13 @@ test('real Postgres: permissions, transactions, cross-instance sessions and pers
  const created=await request(first,'tasks',{method:'POST',...admin,data:task});assert.equal(created.status,201);
  const saved=(await request(second,'board',member)).data.records.find(x=>x.id===created.data.id);assert.equal(saved.title,task.title);
  const updates=await Promise.all([request(first,'tasks/'+saved.id,{method:'PUT',...member,data:{...saved,status:'Done'}}),request(second,'tasks/'+saved.id,{method:'PUT',...admin,data:{...saved,status:'Blocked'}})]);assert.deepEqual(updates.map(x=>x.status).sort(),[200,409]);
+ const rescue=await request(first,'tasks',{method:'POST',...admin,data:{...task,ownerId:'godol',due:'2000-01-01'}});
+ const claims=await Promise.all([request(first,'tasks/'+rescue.data.id+'/steal',{method:'POST',...admin,data:{version:1}}),request(second,'tasks/'+rescue.data.id+'/steal',{method:'POST',...member,data:{version:1}})]);
+ assert.deepEqual(claims.map(x=>x.status).sort(),[200,409]);
+ const claimed=(await request(second,'board',admin)).data.records.find(x=>x.id===rescue.data.id);
+ const winner=claimed.ownerId==='noah'?admin:member;
+ assert.equal((await request(first,'tasks/'+claimed.id,{method:'PUT',...winner,data:{...claimed,status:'Done'}})).status,200);
+ const rewarded=(await request(second,'board',admin)).data.records.find(x=>x.id===claimed.id);assert.equal(rewarded.completion.userId,claimed.ownerId);assert.equal(rewarded.completion.points,15);
  const ev={title:'QA meeting',type:'Board meeting',start:'2026-12-10T23:00:00Z',end:'2026-12-11T00:00:00Z',location:'Test',agenda:'One topic',minutes:''};
  const event=await request(first,'events',{method:'POST',...admin,data:ev});assert.equal(event.status,201);
  assert.equal((await request(second,'events/'+event.data.id+'/rsvp',{method:'POST',...member,data:{version:1,status:'Going'}})).status,200);

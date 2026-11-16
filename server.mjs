@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {chapterDay,isOverdue,taskProgress,leaderboard,meetingReminders} from './public/game.js';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -38,7 +39,7 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  const url=new URL(req.url,'http://localhost');const path=url.pathname;
  if(!path.startsWith('/api/')){
  if(req.method!=='GET'&&req.method!=='HEAD')fail(405,'Method not allowed');
- const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/logo.jpeg':['logo.jpeg','image/jpeg']};
+ const files={'/':['index.html','text/html; charset=utf-8'],'/game.js':['game.js','text/javascript; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/logo.jpeg':['logo.jpeg','image/jpeg']};
  const file=files[path];if(!file)fail(404,'Not found');res.writeHead(200,{'Content-Type':file[1]});res.end(req.method==='HEAD'?undefined:readFileSync(publicDir+file[0]));return;
  }
  if(!['GET','POST','PUT','DELETE'].includes(req.method))fail(405,'Method not allowed');
@@ -71,15 +72,29 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  if(path==='/api/logout'&&req.method==='POST'){(await db.prepare('DELETE FROM sessions WHERE digest=?').run(u.digest));res.setHeader('Set-Cookie',`aza_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${production?'; Secure':''}`);return send(res,200,{ok:true});}
  if(path==='/api/board'&&req.method==='GET'){
  const users=(await db.prepare('SELECT * FROM users').all()).map(x=>{const safe=safeUser(x);if(!u.admin)delete safe.email;return safe;});
- return send(res,200,{users,records:(await db.prepare('SELECT * FROM records ORDER BY updated_at DESC').all()).map(record),audit:u.admin?(await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 40').all()):[]});
+ const allRecords=(await db.prepare('SELECT * FROM records ORDER BY updated_at DESC').all()).map(record);
+ return send(res,200,{users,records:allRecords,game:{leaderboard:leaderboard(users,allRecords),chapterDay:chapterDay()},reminders:meetingReminders(allRecords,u.id),audit:u.admin?(await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 40').all()):[]});
  }
  if(path==='/api/invite'&&req.method==='POST'){
  if(!u.admin)fail(403,'Only admins can manage accounts');const b=await body(req);let raw;try{raw=await makeInvite(db,b.id,clean(b.name,100),clean(b.email,254).toLowerCase());}catch(e){fail(400,e.message);}await audit(db,u.id,'invite',b.id);return send(res,201,{url:`${origin}/#invite=${raw}`,expiresIn:'24 hours'});
  }
- const match=path.match(/^\/api\/(tasks|events|announcements)(?:\/([a-zA-Z0-9-]+))?(?:\/(attendance|rsvp))?$/);
+ const match=path.match(/^\/api\/(tasks|events|announcements)(?:\/([a-zA-Z0-9-]+))?(?:\/(attendance|rsvp|steal))?$/);
  if(!match)fail(404,'Not found');const [,kind,id,sub]=match;
  const row=id?(await db.prepare('SELECT * FROM records WHERE id=? AND kind=?').get(id,kind)):null;
  if(id&&!row)fail(404,'Item not found');const old=row?record(row):null;
+ if(sub==='steal'){
+ if(kind!=='tasks'||req.method!=='POST')fail(405,'Method not allowed');
+ const b=await body(req);
+ if(b.version!==old.version)fail(409,'Someone updated this task. Refresh before stealing it.');
+ if(old.status==='Done')fail(400,'Completed tasks cannot be stolen.');
+ if(old.ownerId===u.id)fail(400,'You already own this task.');
+ const claim={by:u.id,from:old.ownerId,at:new Date().toISOString(),overdue:isOverdue(old)};
+ const next={...old,ownerId:u.id,claim,completion:null,stealHistory:[...(old.stealHistory||[]),claim].slice(-50)};
+ const result=await db.prepare('UPDATE records SET body=?,version=version+1,updated_at=? WHERE id=? AND version=?').run(JSON.stringify(next),claim.at,id,old.version);
+ if(!result.changes)fail(409,'Someone else claimed or updated this task first. Refresh and try another.');
+ await audit(db,u.id,'steal task from '+old.ownerId,id);
+ return send(res,200,{ok:true,ownerId:u.id});
+ }
  if(sub){
  if(kind!=='events'||req.method!=='POST')fail(405,'Method not allowed');
  const b=await body(req);if(b.version!==old.version)fail(409,'This meeting changed. Refresh and try again.');
@@ -93,10 +108,10 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  }
  const allowed=kind==='tasks'?(u.admin||old?.ownerId===u.id):!!u.admin;
  if(req.method==='POST'&&!id){
- const b=await body(req);if(!(u.admin||(kind==='tasks'&&b.ownerId===u.id)))fail(403,'You can create tasks for your own position.');const next=await validate(kind,b);const rid=randomUUID();(await db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(rid,kind,JSON.stringify(next),1,u.id,new Date().toISOString()));await audit(db,u.id,'create '+kind,rid);return send(res,201,{id:rid});
+ const b=await body(req);if(!(u.admin||(kind==='tasks'&&b.ownerId===u.id)))fail(403,'You can create tasks for your own position.');let next=await validate(kind,b);if(kind==='tasks')next=taskProgress(next,null);const rid=randomUUID();(await db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(rid,kind,JSON.stringify(next),1,u.id,new Date().toISOString()));await audit(db,u.id,'create '+kind,rid);return send(res,201,{id:rid});
  }
  if(!allowed)fail(403,'You can edit your own tasks. Meeting and announcement changes require an admin.');
- if(req.method==='PUT'&&id){const b=await body(req);if(b.version!==old.version)fail(409,'Someone updated this item. Refresh and try again.');const next=await validate(kind,b);if(kind==='tasks'&&!u.admin&&next.ownerId!==u.id)fail(403,'Only admins can reassign tasks');if(kind==='events'){next.attendance=old.attendance||{};next.rsvp=old.rsvp||{};}const result=(await db.prepare('UPDATE records SET body=?,version=version+1,updated_at=? WHERE id=? AND version=?').run(JSON.stringify(next),new Date().toISOString(),id,old.version));if(!result.changes)fail(409,'Item changed. Refresh and try again.');await audit(db,u.id,'update '+kind,id);return send(res,200,{ok:true});}
+ if(req.method==='PUT'&&id){const b=await body(req);if(b.version!==old.version)fail(409,'Someone updated this item. Refresh and try again.');let next=await validate(kind,b);if(kind==='tasks'&&!u.admin&&next.ownerId!==u.id)fail(403,'Only admins can reassign tasks');if(kind==='tasks')next=taskProgress(next,old);if(kind==='events'){next.attendance=old.attendance||{};next.rsvp=old.rsvp||{};}const result=(await db.prepare('UPDATE records SET body=?,version=version+1,updated_at=? WHERE id=? AND version=?').run(JSON.stringify(next),new Date().toISOString(),id,old.version));if(!result.changes)fail(409,'Item changed. Refresh and try again.');await audit(db,u.id,'update '+kind,id);return send(res,200,{ok:true,pointsAwarded:kind==='tasks'&&next.status==='Done'&&old.status!=='Done'?next.completion.points:0});}
  if(req.method==='DELETE'&&id){if(!u.admin)fail(403,'Only admins can delete items');const b=await body(req);const result=(await db.prepare('DELETE FROM records WHERE id=? AND version=?').run(id,b.version));if(!result.changes)fail(409,'Item changed. Refresh and try again.');await audit(db,u.id,'delete '+kind,id);return send(res,200,{ok:true});}
  fail(405,'Method not allowed');
  }catch(e){if(!e.status)console.error('Request failed:',e.message);send(res,e.status||500,{error:e.status?e.message:'Something went wrong. Please try again.'});}
