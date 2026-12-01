@@ -8,4 +8,6 @@ CREATE TABLE IF NOT EXISTS limits(key TEXT PRIMARY KEY,count INTEGER NOT NULL,re
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
 CREATE INDEX IF NOT EXISTS invites_user ON invites(user_id);
 CREATE INDEX IF NOT EXISTS records_kind ON records(kind);
+CREATE TABLE IF NOT EXISTS usage_visits(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),started BIGINT NOT NULL,last_seen BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS usage_ticks(user_id TEXT NOT NULL REFERENCES users(id),bucket BIGINT NOT NULL,visit_id TEXT NOT NULL,PRIMARY KEY(user_id,bucket));
 COMMIT;

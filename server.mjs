@@ -24,7 +24,7 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  return {title,ownerId:b.ownerId,status:b.status,priority:b.priority,due:clean(b.due,10),notes:clean(b.notes,5000)};
  }
  if(kind==='events'){
- if(!['Board meeting','Chapter meeting','Chapter event'].includes(b.type))fail(400,'Choose an event type');
+ if(!['Board meeting','Chapter meeting','Chapter event','Regional event'].includes(b.type))fail(400,'Choose an event type');
  if(!Number.isFinite(Date.parse(b.start))||!Number.isFinite(Date.parse(b.end))||Date.parse(b.end)<=Date.parse(b.start))fail(400,'End time must be after start time');
  return {title,type:b.type,start:new Date(b.start).toISOString(),end:new Date(b.end).toISOString(),location:clean(b.location,300),agenda:clean(b.agenda,10000),minutes:clean(b.minutes,15000)};
  }
@@ -52,6 +52,7 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  if(!u?.password||!valid)fail(401,'Email or password is incorrect, or your invitation has not been activated.');
  const raw=token(),csrf=token();(await db.prepare('INSERT INTO sessions VALUES(?,?,?,?)').run(hash(raw),u.id,csrf,Date.now()+43200000));
  (await db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()));(await db.prepare('DELETE FROM limits WHERE reset<?').run(Date.now()));
+ await db.prepare('INSERT INTO usage_visits VALUES(?,?,?,?)').run(hash(raw),u.id,Date.now(),Date.now());
  res.setHeader('Set-Cookie',`aza_session=${raw}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${production?'; Secure':''}`);await audit(db,u.id,'login',u.id);return send(res,200,{user:safeUser(u),csrf});
  }
  if(path==='/api/activate'&&req.method==='POST'){
@@ -68,6 +69,23 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  }
  const u=await session(req);if(!u)fail(401,'Please sign in to continue.');
  if(req.method!=='GET'&&req.headers['x-csrf-token']!==u.csrf)fail(403,'Session verification failed. Refresh and try again.');
+ if(path==='/api/usage/pulse'&&req.method==='POST'){
+ const now=Date.now(),bucket=Math.floor(now/15000);
+ await db.prepare('INSERT INTO usage_visits VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET last_seen=?').run(u.digest,u.id,now,now,now);
+ await db.prepare('INSERT INTO usage_ticks VALUES(?,?,?) ON CONFLICT(user_id,bucket) DO NOTHING').run(u.id,bucket,u.digest);
+ return send(res,200,{ok:true});
+ }
+ if(path==='/api/usage'&&req.method==='GET'){
+ if(!u.admin)fail(403,'Only admins can view website usage');
+ const day=chapterDay(),d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));const week=d.toISOString().slice(0,10);
+ const visits=await db.prepare('SELECT * FROM usage_visits ORDER BY started DESC').all();
+ const ticks=await db.prepare('SELECT * FROM usage_ticks WHERE bucket>=?').all(Math.floor(Date.parse(week+'T00:00:00Z')/15000));
+ const inWeek=ms=>chapterDay(Number(ms))>=week;
+ const weeklyVisits=visits.filter(v=>inWeek(v.started));const weeklyTicks=ticks.filter(t=>inWeek(Number(t.bucket)*15000));
+ const users=(await db.prepare('SELECT * FROM users').all()).map(p=>({id:p.id,name:p.name,role:p.role,logins:weeklyVisits.filter(v=>v.user_id===p.id).length,seconds:weeklyTicks.filter(t=>t.user_id===p.id).length*15,lastSeen:visits.find(v=>v.user_id===p.id)?.last_seen||null}));
+ const recent=visits.slice(0,100).map(v=>({userId:v.user_id,started:Number(v.started),lastSeen:Number(v.last_seen),seconds:weeklyTicks.filter(t=>t.visit_id===v.id).length*15}));
+ return send(res,200,{week,users,visits:recent});
+ }
  if(path==='/api/me'&&req.method==='GET')return send(res,200,{user:safeUser(u),csrf:u.csrf});
  if(path==='/api/logout'&&req.method==='POST'){(await db.prepare('DELETE FROM sessions WHERE digest=?').run(u.digest));res.setHeader('Set-Cookie',`aza_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${production?'; Secure':''}`);return send(res,200,{ok:true});}
  if(path==='/api/board'&&req.method==='GET'){

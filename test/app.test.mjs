@@ -44,3 +44,18 @@ test('task completion awards on-time points to its owner and old versions cannot
  assert.equal((await request('tasks/'+saved.id,{method:'PUT',...admin,data:{...saved,status:'Done'}})).status,409);
  const board=(await request('board',admin)).body;assert.equal(board.game.leaderboard.find(x=>x.userId==='godol').points,15);assert.equal(board.game.leaderboard.find(x=>x.userId==='noah').points,0);
 });
+test('usage is admin-only, records logins and deduplicates active time across tabs',async t=>{
+ const {request,account,db}=await setup(t);const admin=await account('noah'),member=await account('sgan','QA Member','member@example.test');
+ assert.equal((await request('usage')).status,401);
+ assert.equal((await request('usage',member)).status,403);
+ assert.equal((await request('usage/pulse',{method:'POST',cookie:member.cookie})).status,403);
+ assert.equal((await request('usage/pulse',{method:'POST',...member})).status,200);
+ assert.equal((await request('usage/pulse',{method:'POST',...member})).status,200);
+ const report=(await request('usage',admin)).body;const row=report.users.find(u=>u.id==='sgan');assert.equal(row.logins,1);assert.equal(row.seconds,15);assert.ok(row.lastSeen);
+ assert.equal(JSON.stringify(report).includes(member.cookie.split('=')[1]),false);
+ assert.equal((await request('board',member)).body.usage,undefined);
+ const second=await request('login',{method:'POST',data:{email:'member@example.test',password}});
+ await request('usage/pulse',{method:'POST',cookie:second.cookie,csrf:second.body.csrf});
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_ticks WHERE user_id=?').get('sgan').n,1);
+ for(const type of ['Board meeting','Regional event'])assert.equal((await request('events',{method:'POST',...admin,data:{...event(),type}})).status,201);
+});

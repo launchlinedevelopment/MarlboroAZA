@@ -23,6 +23,9 @@ export function openDb(file = process.env.DB_PATH || './data/board.sqlite', admi
  CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,body TEXT NOT NULL,version INTEGER NOT NULL,created_by TEXT NOT NULL REFERENCES users(id),updated_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS limits(key TEXT PRIMARY KEY,count INTEGER NOT NULL,reset INTEGER NOT NULL);`);
+ db.exec(`CREATE TABLE IF NOT EXISTS usage_visits(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),started INTEGER NOT NULL,last_seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS usage_ticks(user_id TEXT NOT NULL REFERENCES users(id),bucket INTEGER NOT NULL,visit_id TEXT NOT NULL,PRIMARY KEY(user_id,bucket));
+`);
  const insert = db.prepare('INSERT OR IGNORE INTO users(id,role,name,email,admin) VALUES(?,?,?,?,?)');
  for(const row of slots) insert.run(...row);
  for(const [id,email] of Object.entries(adminEmails)){
