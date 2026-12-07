@@ -23,7 +23,7 @@ const statusBadge=t=>badge(t.status,{'Done':'green','Blocked':'red','In progress
 const btn=(action,label,secondary=false,id='')=>`<button type="button" class="btn ${secondary?'secondary':''}" data-action="${action}" data-id="${esc(id)}">${esc(label)}</button>`;
 const empty=(title,text,symbol='tasks')=>`<div class="empty">${icon(symbol)}<strong>${esc(title)}</strong><p>${esc(text)}</p></div>`;
 function toast(message){$('#toast').textContent=message;$('#toast').classList.add('visible');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#toast').classList.remove('visible'),4500);}
-async function api(path,{method='GET',data}={}){const response=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json',...(csrf?{'X-CSRF-Token':csrf}:{})},body:data?JSON.stringify(data):undefined});const result=await response.json();if(!response.ok){if(response.status===401&&user){user=null;csrf=null;board={users:[],records:[],audit:[]};modal.close();renderAuth();}throw Error(result.error||'Request failed');}return result;}
+async function api(path,{method='GET',data}={}){const response=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json',...(csrf?{'X-CSRF-Token':csrf}:{})},body:data?JSON.stringify(data):undefined});const result=await response.json();if(!response.ok){if(response.status===401&&user){user=null;csrf=null;board={users:[],records:[],audit:[]};modal.close();renderAuth();}throw Object.assign(Error(result.error||'Request failed'),{status:response.status});}return result;}
 async function refresh({quiet=false}={}){if(refreshing||!user)return;refreshing=true;try{board=await api('board');if(user.admin)board.usage=await api('usage');lastLoaded=new Date();if(!modal.open)render();notifyMeetingReminders();}catch(e){if(!quiet)toast(e.message);if(user&&!$('#offline'))$('.layout')?.insertAdjacentHTML('afterbegin','<div id="offline" class="connection">Updates are paused. Check your connection and use Refresh to try again.</div>');}finally{refreshing=false;}}
 function authBrand(){return `<div class="brand"><img src="/logo.jpeg" alt="Marlboro AZA 2338 logo"><div><strong>MARLBORO AZA</strong><span class="eyebrow">Chapter 2338 · Boardroom</span></div></div>`;}
 function renderAuth(){const activating=!!inviteToken;app.innerHTML=`<main id="main" class="auth"><section class="auth-story">${authBrand()}<img class="auth-art" src="/logo.jpeg" alt=""><h1>Stronger together.<br>Better with a plan.</h1><p>One place for our board to show up, follow through, and build the chapter we believe in.</p><span class="eyebrow">Brotherhood. Leadership. Accountability.</span></section><section class="auth-form"><div class="eyebrow">Your chapter. Your impact.</div><h2>${activating?'Welcome to the board.':'Welcome to the boardroom.'}</h2><p>${activating?'Create your password to activate your invited account.':'Sign in to make good things happen for Marlboro AZA.'}</p><form id="auth-form">${!activating?'<div><label for="email">Email address</label><input id="email" name="email" type="email" required autocomplete="username" placeholder="Your invited email address"></div>':''}<div><label for="password">${activating?'Create password':'Password'}</label><input id="password" name="password" type="password" required ${activating?'minlength="12"':''} maxlength="256" autocomplete="${activating?'new-password':'current-password'}" placeholder="${activating?'At least 12 characters':'Enter your password'}"></div>${activating?'<div><label for="confirm">Confirm password</label><input id="confirm" name="confirm" type="password" required autocomplete="new-password"></div>':''}<div id="auth-error" class="error" role="alert"></div><button class="btn" type="submit">${activating?'Activate my account':'Sign in'} ${icon('arrow')}</button></form><div class="auth-help">${activating?'Your invitation is private, works once, and expires after 24 hours.':'Invite-only access for the Marlboro AZA board.<br>Need an invitation or password reset? Ask Noah, Ethan, or Seth.'}</div>${activating?'<button class="text-btn" data-action="cancel-invite">Return to sign in</button>':''}<div class="fine">MARLBORO AZA 2338 · BBYO · CCAZA</div></section></main>`;
@@ -53,10 +53,118 @@ function taskForm(t,ownerId=user.id){if(t&&!canEdit(t)){openModal(t.title,`${sta
 const localInput=v=>{const d=new Date(v);return dateKey(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');};
 function eventForm(e){const start=new Date();start.setMinutes(0,0,0);start.setHours(start.getHours()+1);openModal(e?'Edit meeting / event':'Make time for the chapter',`<form id="edit-form"><div class="form-grid"><div class="span2">${field('Title','title',e?.title,'text','required maxlength="200"')}</div>${select('Event type','type',['Board meeting','Chapter meeting','Chapter event','Regional event'],e?.type||'Board meeting')}${field('Location / meeting link','location',e?.location,'text','maxlength="300"')}${field('Starts (your local time)','start',localInput(e?.start||start),'datetime-local','required')}${field('Ends (your local time)','end',localInput(e?.end||new Date(+start+3600000)),'datetime-local','required')}${area('Agenda · one topic per line','agenda',e?.agenda)}${area('Minutes / decisions / follow-up','minutes',e?.minutes,15000)}</div>${formEnd(e)}`);bindForm('events',e,b=>({...b,start:new Date(b.start).toISOString(),end:new Date(b.end).toISOString()}));}
 function announcementForm(a){openModal(a?'Edit announcement':'Keep everyone in the loop',`<form id="edit-form"><div class="form-grid"><div class="span2">${field('Announcement title','title',a?.title,'text','required maxlength="200"')}</div>${area('Message','text',a?.text)}${select('Placement','pinned',[['no','Standard'],['yes','Pin to the top']],a?.pinned?'yes':'no')}</div>${formEnd(a)}`);bindForm('announcements',a,b=>({...b,pinned:b.pinned==='yes'}));}
-function eventDetail(e){openModal(e.title,`${badge(e.type,'blue')}<p class="muted">${date(e.start,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}<br>${time(e.start)} – ${dateKey(new Date(e.start))!==dateKey(new Date(e.end))?date(e.end)+' ':''}${time(e.end)} · ${esc(e.location||'Location to be confirmed')}</p><div class="form-actions">${btn('download-event','Save calendar reminder',true,e.id)}${user.admin?btn('edit-event','Edit event',false,e.id):''}</div><div class="info">Meeting reminders appear here 24 hours before the start. Save the calendar file for alerts 1 day, 1 hour and 15 minutes before the meeting.</div><h3>Agenda</h3><div class="detail-text">${esc(e.agenda||'No agenda added yet.')}</div><h3>Minutes & decisions</h3><div class="detail-text">${esc(e.minutes||'No minutes saved yet.')}</div><h3>Your RSVP</h3><div class="toolbar">${['Going','Maybe','Unavailable'].map(s=>`<button class="btn ${e.rsvp?.[user.id]===s?'':'secondary'} small" data-action="rsvp" data-id="${e.id}" data-status="${s}">${s}</button>`).join('')}</div><h3>Board attendance</h3><p class="muted">${user.admin?'Record attendance after the meeting.':'Attendance is recorded by the chapter admins.'}</p>${board.users.filter(u=>u.name).map(u=>`<div class="attendance-row"><span>${esc(u.name)}<br><small>${esc(u.role)} · RSVP: ${esc(e.rsvp?.[u.id]||'No response')}</small></span>${user.admin?`<label class="sr-only" for="attendance-${u.id}">${esc(u.name)} attendance</label><select id="attendance-${u.id}" data-attendance="${e.id}" data-person="${u.id}">${['Unmarked','Present','Absent','Excused'].map(s=>`<option ${e.attendance?.[u.id]===s?'selected':''}>${s}</option>`).join('')}</select>`:badge(e.attendance?.[u.id]||'Unmarked',e.attendance?.[u.id]==='Present'?'green':'')}</div>`).join('')}`);}
+function eventDetail(e,editingSections=[]){openModal(e.title,`${badge(e.type,'blue')}<p class="muted">${date(e.start,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}<br>${time(e.start)} – ${dateKey(new Date(e.start))!==dateKey(new Date(e.end))?date(e.end)+' ':''}${time(e.end)} · ${esc(e.location||'Location to be confirmed')}</p><div class="form-actions">${btn('download-event','Save calendar reminder',true,e.id)}${user.admin?btn('edit-event','Edit event',false,e.id):''}</div><div class="info">Meeting reminders appear here 24 hours before the start. Save the calendar file for alerts 1 day, 1 hour and 15 minutes before the meeting.</div>${Object.keys(meetingTextFields).map(key=>`<section data-meeting-text="${key}"></section>`).join('')}<h3>Your RSVP</h3><div class="toolbar">${['Going','Maybe','Unavailable'].map(s=>`<button class="btn ${e.rsvp?.[user.id]===s?'':'secondary'} small" data-action="rsvp" data-id="${e.id}" data-status="${s}">${s}</button>`).join('')}</div><h3>Board attendance</h3><p class="muted">${user.admin?'Record attendance after the meeting.':'Attendance is recorded by the chapter admins.'}</p>${board.users.filter(u=>u.name).map(u=>`<div class="attendance-row"><span>${esc(u.name)}<br><small>${esc(u.role)} · RSVP: ${esc(e.rsvp?.[u.id]||'No response')}</small></span>${user.admin?`<label class="sr-only" for="attendance-${u.id}">${esc(u.name)} attendance</label><select id="attendance-${u.id}" data-attendance="${e.id}" data-person="${u.id}">${['Unmarked','Present','Absent','Excused'].map(s=>`<option ${e.attendance?.[u.id]===s?'selected':''}>${s}</option>`).join('')}</select>`:badge(e.attendance?.[u.id]||'Unmarked',e.attendance?.[u.id]==='Present'?'green':'')}</div>`).join('')}`);
+ for(const section of modal.querySelectorAll('[data-meeting-text]')){
+  const draft=editingSections.find(s=>s.dataset.meetingText===section.dataset.meetingText);
+  if(draft)section.replaceWith(draft);
+  else renderMeetingText(section,e);
+ }
+}
+const meetingTextFields={
+ agenda:{title:'Agenda',label:'agenda',empty:'No agenda added yet.',max:10000},
+ minutes:{title:'Minutes & decisions',label:'minutes',empty:'No minutes saved yet.',max:15000}
+};
+
+function renderMeetingText(section,event,editing=false){
+ const key=section.dataset.meetingText;
+ const {title,label,empty,max}=meetingTextFields[key];
+ const value=event[key]??'';
+ const currentEvent=()=>board.records.find(item=>item.id===event.id);
+ section.innerHTML=`<div class="meeting-text-heading"><h3>${title}</h3>${
+  user.admin&&!editing?`<button type="button" class="btn secondary small">Edit ${label}</button>`:''
+ }</div>${editing?`<form class="meeting-text-form">
+  <label class="sr-only" for="meeting-${key}">${title}</label>
+  <textarea id="meeting-${key}" name="text" maxlength="${max}"></textarea>
+  <div class="error" role="alert"></div>
+  <div class="form-actions">
+   <button type="button" class="btn secondary" aria-label="Cancel editing ${label}">Cancel</button>
+   <button type="submit" class="btn">Save ${label}</button>
+  </div>
+ </form>`:`<div class="detail-text">${esc(value||empty)}</div>`}`;
+
+ if(!editing){
+  const edit=section.querySelector('button');
+  if(edit)edit.onclick=()=>{
+   renderMeetingText(section,currentEvent()||event,true);
+   section.querySelector('textarea').focus();
+  };
+  return;
+ }
+
+ const form=section.querySelector('form');
+ const input=form.elements.text;
+ const cancel=form.querySelector('[type=button]');
+ const save=form.querySelector('[type=submit]');
+ const error=form.querySelector('[role=alert]');
+ input.value=value;
+ const finish=()=>{
+  renderMeetingText(section,currentEvent()||event);
+  section.querySelector('button')?.focus();
+ };
+ cancel.onclick=finish;
+ form.onsubmit=async submit=>{
+  submit.preventDefault();
+  if(save.disabled)return;
+  const latest=currentEvent();
+  if(!latest){
+   error.textContent='This event is no longer available.';
+   return;
+  }
+  if((latest[key]??'')!==value){
+   error.textContent='This text changed while you were editing. Cancel to see the latest saved text.';
+   return;
+  }
+  error.textContent='';
+  save.disabled=cancel.disabled=true;
+  input.readOnly=true;
+  try{
+   const result=await api('events/'+event.id+'/'+key,{method:'POST',data:{version:latest.version,text:input.value}});
+   board.records=board.records.map(item=>item.id===event.id&&item.version<result.event.version?result.event:item);
+   if(modal.open&&section.isConnected)finish();
+   else if(user&&!modal.open)render();
+   toast(key==='agenda'?'Agenda saved.':'Minutes saved.');
+  }catch(err){
+   if(err.status===409)await refresh({quiet:true});
+   error.textContent=(currentEvent()?.[key]??'')!==value&&err.status===409
+    ?'This text changed while you were editing. Cancel to see the latest saved text.'
+    :err.message;
+  }finally{
+   save.disabled=cancel.disabled=false;
+   input.readOnly=false;
+  }
+ };
+}
+
 function inviteForm(id){const u=person(id);openModal(u.name?'Manage account access':'Assign '+u.role,`<div class="info">${u.admin?'This named admin identity is fixed. Generate a new setup link to activate or reset this account.':'Assign this position to a board member. Reassigning it removes the former person’s access immediately.'} Setup links are private and expire in 24 hours.</div><form id="invite-form"><div class="form-grid">${field('Full name','name',u.name,'text',`required maxlength="100" ${u.admin?'readonly':''}`)}${field('Email address','email',u.email,'email',`required maxlength="254" ${u.admin?'readonly':''}`)}</div><div id="form-error" class="error" role="alert"></div><div class="form-actions"><button type="button" class="btn secondary" data-action="close-modal">Cancel</button><button type="submit" class="btn">Generate private setup link</button></div></form>`);$('#invite-form').onsubmit=async e=>{e.preventDefault();const button=e.currentTarget.querySelector('[type=submit]');button.disabled=true;try{const result=await api('invite',{method:'POST',data:{id,...Object.fromEntries(new FormData(e.currentTarget))}});openModal('Private setup link ready',`<p>Share this link directly with ${esc(u.admin?u.name:$('#f-name').value)}. It works once and expires in 24 hours. No email has been sent.</p><div class="detail-text"><label for="private-link">Private invitation link</label><input id="private-link" readonly value="${esc(result.url)}"></div><div class="form-actions">${btn('copy-invite','Copy link')}${btn('close-modal','Done',true)}</div>`);await refresh();}catch(e){$('#form-error').textContent=e.message;button.disabled=false;}};}
 let meetingBusy=false;
-async function updateMeeting(id,sub,data){if(meetingBusy)return;meetingBusy=true;modal.querySelectorAll('button:not([data-action=close-modal]),select').forEach(el=>el.disabled=true);try{await api('events/'+id+'/'+sub,{method:'POST',data:{version:board.records.find(x=>x.id===id).version,...data}});await refresh();eventDetail(board.records.find(x=>x.id===id));toast(sub==='rsvp'?'RSVP saved.':'Attendance saved.');}catch(e){await refresh();const current=board.records.find(x=>x.id===id);if(current&&user)eventDetail(current);toast(e.message);}finally{meetingBusy=false;modal.querySelectorAll('button,select').forEach(el=>el.disabled=false);}}
+async function updateMeeting(id,sub,data){
+ if(meetingBusy)return;
+ meetingBusy=true;
+ const dialog=modal.querySelector('.modal-body');
+ const controls=[...dialog.querySelectorAll('button[data-id],select[data-attendance]')];
+ controls.forEach(el=>el.disabled=true);
+ const redraw=()=>{
+  const current=board.records.find(x=>x.id===id);
+  if(!user||!modal.open||!dialog.isConnected||!current)return;
+  const drafts=[...dialog.querySelectorAll('[data-meeting-text]')].filter(section=>section.querySelector('form'));
+  const focused=document.activeElement;
+  eventDetail(current,drafts);
+  if(focused.isConnected&&modal.contains(focused))focused.focus();
+ };
+ try{
+  await api('events/'+id+'/'+sub,{method:'POST',data:{version:board.records.find(x=>x.id===id).version,...data}});
+  await refresh();
+  redraw();
+  toast(sub==='rsvp'?'RSVP saved.':'Attendance saved.');
+ }catch(e){
+  await refresh();
+  redraw();
+  toast(e.message);
+ }finally{
+  meetingBusy=false;
+  controls.forEach(el=>el.disabled=false);
+ }
+}
 function downloadEvent(e){const fmt=v=>new Date(v).toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,'');const escapeIcs=s=>String(s||'').replace(/\\/g,'\\\\').replace(/\r?\n/g,'\\n').replace(/,/g,'\\,').replace(/;/g,'\\;');const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Marlboro AZA//Boardroom//EN','BEGIN:VEVENT','UID:'+e.id+'@marlboroaza','DTSTAMP:'+fmt(new Date()),'DTSTART:'+fmt(e.start),'DTEND:'+fmt(e.end),'SUMMARY:'+escapeIcs(e.title),'LOCATION:'+escapeIcs(e.location),'DESCRIPTION:'+escapeIcs(e.agenda),...['-P1D','-PT1H','-PT15M'].flatMap(trigger=>['BEGIN:VALARM','TRIGGER:'+trigger,'ACTION:DISPLAY','DESCRIPTION:Chapter meeting reminder','END:VALARM']),'END:VEVENT','END:VCALENDAR'];const folded=lines.map(line=>{let chunks=[''],bytes=0;for(const c of line){const n=new TextEncoder().encode(c).length;if(bytes+n>73){chunks.push(' ');bytes=1;}chunks[chunks.length-1]+=c;bytes+=n;}return chunks.join('\r\n');}).join('\r\n');const url=URL.createObjectURL(new Blob([folded+'\r\n'],{type:'text/calendar;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='marlboro-aza-event.ics';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Calendar file saved with 1-day, 1-hour and 15-minute reminders. Import it into your calendar.');}
 document.addEventListener('click',async e=>{const nav=e.target.closest('[data-view]');if(nav){view=nav.dataset.view;render();$('#main').focus({preventScroll:true});return;}const target=e.target.closest('[data-action]');if(!target)return;const {action,id}=target.dataset;const item=board.records.find(x=>x.id===id);try{switch(action){case'close-modal':modal.close();break;case'cancel-invite':inviteToken='';renderAuth();break;case'refresh':await refresh();toast('Board refreshed.');break;case'logout':await api('logout',{method:'POST'});user=null;csrf=null;board={users:[],records:[],audit:[]};modal.close();renderAuth();break;case'new-task':taskForm(null,id||user.id);break;case'task-detail':taskForm(item);break;case'steal-task':stealDialog(item);break;case'enable-reminders':await enableMeetingAlerts();break;case'mute-reminders':savePreference('alerts','off');render();toast('Browser meeting alerts muted. In-app reminders stay on.');break;case'toggle-task':{const result=await api('tasks/'+id,{method:'PUT',data:{...item,status:item.status==='Done'?'Not started':'Done'}});await refresh();toast(result.pointsAwarded?'Task complete! +'+result.pointsAwarded+' XP earned.':'Task reopened. Its points have been removed.');break;}case'my-tasks':filterRole=user.id;view='tasks';render();break;case'position-tasks':filterRole=id;view='tasks';render();break;case'new-event':eventForm();break;case'edit-event':eventForm(item);break;case'event-detail':eventDetail(item);break;case'new-announcement':announcementForm();break;case'announcement-detail':if(user.admin)announcementForm(item);else openModal(item.title,`<div class="detail-text">${esc(item.text)}</div>`);break;case'month-prev':month.setMonth(month.getMonth()-1);render();break;case'month-next':month.setMonth(month.getMonth()+1);render();break;case'month-today':month=new Date(new Date().getFullYear(),new Date().getMonth(),1);render();break;case'invite':inviteForm(id);break;case'copy-invite':try{await navigator.clipboard.writeText($('#private-link').value);toast('Private link copied.');}catch{$('#private-link').select();toast('Select and copy the link.');}break;case'download-event':downloadEvent(item);break;case'rsvp':await updateMeeting(id,'rsvp',{status:target.dataset.status});break;}}catch(err){toast(err.message);}});
 document.addEventListener('change',async e=>{if(e.target.id==='role-filter'){filterRole=e.target.value;render();}if(e.target.id==='status-filter'){filterStatus=e.target.value;render();}if(e.target.dataset.attendance){const id=e.target.dataset.attendance;await updateMeeting(id,'attendance',{userId:e.target.dataset.person,status:e.target.value});}});

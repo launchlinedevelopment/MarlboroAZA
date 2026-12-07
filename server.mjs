@@ -8,6 +8,7 @@ const publicDir=fileURLToPath(new URL('./public/',import.meta.url));
 const statuses=['Not started','In progress','Blocked','Done'];
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 const clean=(value,max=300)=>typeof value==='string'?value.trim().slice(0,max):'';
+const meetingTextLimits={agenda:10000,minutes:15000};
 export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://localhost:3000',production=process.env.NODE_ENV==='production'}={}){
  if(production && !origin.startsWith('https://')) throw Error('Production APP_ORIGIN must use HTTPS');
  const send=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));};
@@ -26,7 +27,7 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  if(kind==='events'){
  if(!['Board meeting','Chapter meeting','Chapter event','Regional event'].includes(b.type))fail(400,'Choose an event type');
  if(!Number.isFinite(Date.parse(b.start))||!Number.isFinite(Date.parse(b.end))||Date.parse(b.end)<=Date.parse(b.start))fail(400,'End time must be after start time');
- return {title,type:b.type,start:new Date(b.start).toISOString(),end:new Date(b.end).toISOString(),location:clean(b.location,300),agenda:clean(b.agenda,10000),minutes:clean(b.minutes,15000)};
+ return {title,type:b.type,start:new Date(b.start).toISOString(),end:new Date(b.end).toISOString(),location:clean(b.location,300),agenda:clean(b.agenda,meetingTextLimits.agenda),minutes:clean(b.minutes,meetingTextLimits.minutes)};
  }
  if(kind==='announcements')return {title,text:clean(b.text,10000),pinned:!!b.pinned};
  fail(404,'Not found');
@@ -96,7 +97,7 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  if(path==='/api/invite'&&req.method==='POST'){
  if(!u.admin)fail(403,'Only admins can manage accounts');const b=await body(req);let raw;try{raw=await makeInvite(db,b.id,clean(b.name,100),clean(b.email,254).toLowerCase());}catch(e){fail(400,e.message);}await audit(db,u.id,'invite',b.id);return send(res,201,{url:`${origin}/#invite=${raw}`,expiresIn:'24 hours'});
  }
- const match=path.match(/^\/api\/(tasks|events|announcements)(?:\/([a-zA-Z0-9-]+))?(?:\/(attendance|rsvp|steal))?$/);
+ const match=path.match(/^\/api\/(tasks|events|announcements)(?:\/([a-zA-Z0-9-]+)(?:\/(attendance|rsvp|steal|agenda|minutes))?)?$/);
  if(!match)fail(404,'Not found');const [,kind,id,sub]=match;
  const row=id?(await db.prepare('SELECT * FROM records WHERE id=? AND kind=?').get(id,kind)):null;
  if(id&&!row)fail(404,'Item not found');const old=row?record(row):null;
@@ -112,6 +113,18 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  if(!result.changes)fail(409,'Someone else claimed or updated this task first. Refresh and try another.');
  await audit(db,u.id,'steal task from '+old.ownerId,id);
  return send(res,200,{ok:true,ownerId:u.id});
+ }
+ if(sub==='agenda'||sub==='minutes'){
+ if(kind!=='events'||req.method!=='POST')fail(405,'Method not allowed');
+ if(!u.admin)fail(403,'Only admins can edit the agenda or minutes.');
+ const {text,version}=(await body(req))??{};
+ if(typeof text!=='string')fail(400,'Enter text or submit an empty value to clear it.');
+ if(version!==old.version)fail(409,'The event changed while saving. Try again.');
+ const next={...JSON.parse(row.body),[sub]:clean(text,meetingTextLimits[sub])};
+ const updated=await db.prepare('UPDATE records SET body=?,version=version+1,updated_at=? WHERE id=? AND version=? RETURNING *').get(JSON.stringify(next),new Date().toISOString(),id,old.version);
+ if(!updated)fail(409,'The event changed while saving. Try again.');
+ await audit(db,u.id,'update '+sub,id);
+ return send(res,200,{event:record(updated)});
  }
  if(sub){
  if(kind!=='events'||req.method!=='POST')fail(405,'Method not allowed');
