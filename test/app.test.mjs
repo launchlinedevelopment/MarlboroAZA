@@ -17,6 +17,43 @@ test('private API, security headers, origin and CSRF protections',async t=>{cons
 test('one-time invitations, expiry, password policy and fixed admins',async t=>{const {db,request,account}=await setup(t);const raw=await makeInvite(db,'godol','Seth Borenstein','seth@example.test');assert.equal((await request('activate',{method:'POST',data:{token:raw,password:'short'}})).status,400);assert.equal((await request('activate',{method:'POST',data:{token:raw,password}})).status,200);assert.equal((await request('activate',{method:'POST',data:{token:raw,password}})).status,400);const admin=await account('noah');assert.equal((await request('invite',{method:'POST',...admin,data:{id:'ethan',name:'Imposter',email:'evil@example.com'}})).status,400);const expiry=await await makeInvite(db,'sgan','QA Member','qa@example.com');db.prepare('UPDATE invites SET expires=0 WHERE user_id=?').run('sgan');assert.equal((await request('activate',{method:'POST',data:{token:expiry,password}})).status,400);const roster=(await request('board',admin)).body.users;assert.equal(roster.filter(x=>x.admin).length,3);assert.equal(roster.length,10);assert.equal(roster.find(x=>x.id==='moreh').name,null);});
 test('shared task visibility, ownership, reassignment and conflict protection',async t=>{const {request,account}=await setup(t);const admin=await account('noah'),member=await account('sgan','QA Member','qa@example.com'),other=await account('moreh','Other Member','other@example.com');assert.equal((await request('tasks',{method:'POST',...member,data:task('moreh')})).status,403);const created=await request('tasks',{method:'POST',...member,data:task('sgan')});assert.equal(created.status,201);let b=(await request('board',other)).body;assert.equal(b.records.length,1);assert.equal(b.users[0].email,undefined);let existing=b.records[0];assert.equal((await request('tasks/'+created.body.id,{method:'PUT',...other,data:{...existing,status:'Done'}})).status,403);assert.equal((await request('tasks/'+created.body.id,{method:'PUT',...member,data:{...existing,ownerId:'moreh'}})).status,403);assert.equal((await request('tasks/'+created.body.id,{method:'PUT',...member,data:{...existing,status:'In progress'}})).status,200);assert.equal((await request('tasks/'+created.body.id,{method:'PUT',...admin,data:{...existing,status:'Done'}})).status,409);existing=(await request('board',admin)).body.records[0];assert.equal((await request('tasks/'+created.body.id,{method:'PUT',...admin,data:{...existing,ownerId:'moreh'}})).status,200);assert.equal((await request('tasks/'+created.body.id,{method:'DELETE',...other,data:{version:3}})).status,403);assert.equal((await request('tasks/'+created.body.id,{method:'DELETE',...admin,data:{version:3}})).status,200);});
 test('meeting agendas and minutes, self RSVP, admin attendance and announcements',async t=>{const {request,account}=await setup(t);const admin=await account('godol'),member=await account('sgan','QA Member','qa@example.com');assert.equal((await request('events',{method:'POST',...member,data:event()})).status,403);assert.equal((await request('events',{method:'POST',...admin,data:{...event(),end:'2026-01-01'}})).status,400);const created=await request('events',{method:'POST',...admin,data:event()});const id=created.body.id;assert.equal(created.status,201);assert.equal((await request('events/'+id+'/rsvp',{method:'POST',...member,data:{version:1,status:'Going',userId:'noah'}})).status,200);assert.equal((await request('events/'+id+'/attendance',{method:'POST',...member,data:{version:2,status:'Present',userId:'sgan'}})).status,403);assert.equal((await request('events/'+id+'/attendance',{method:'POST',...admin,data:{version:2,status:'Present',userId:'sgan'}})).status,200);let saved=(await request('board',admin)).body.records[0];assert.equal(saved.rsvp.sgan,'Going');assert.equal(saved.rsvp.noah,undefined);assert.equal(saved.attendance.sgan,'Present');assert.equal((await request('events/'+id,{method:'PUT',...admin,data:{...saved,minutes:'Agreed to draft a program.'}})).status,200);saved=(await request('board',admin)).body.records[0];assert.equal(saved.minutes,'Agreed to draft a program.');assert.equal(saved.attendance.sgan,'Present');assert.equal((await request('announcements',{method:'POST',...member,data:{title:'Test',text:'Test'}})).status,403);assert.equal((await request('announcements',{method:'POST',...admin,data:{title:'Next meeting',text:'Check agenda',pinned:true}})).status,201);});
+test('signed-in members can edit agenda and minutes without changing other event fields',async t=>{
+ const {db,request,account}=await setup(t);
+ const admin=await account('godol');
+ const member=await account('sgan','QA Member','qa@example.test');
+ const original={...event(),rsvp:{sgan:'Going'},attendance:{sgan:'Present'},customField:'keep'};
+ delete original.minutes;
+ db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('legacy-meeting','events',JSON.stringify(original),1,'godol',new Date().toISOString());
+ const edit=(field,data,session=member)=>request('events/legacy-meeting/'+field,{method:'POST',...session,data});
+
+ for(const field of ['agenda','minutes']){
+  assert.equal((await edit(field,{version:1,text:'Unauthorized'},{})).status,401);
+  assert.equal((await edit(field,{version:1,text:'Missing token'},{cookie:member.cookie})).status,403);
+  assert.equal((await edit(field,{version:1,text:null})).status,400);
+ }
+ const agenda=await edit('agenda',{version:1,text:'  One\nTwo  ',title:'Ignore',minutes:'Ignore'});
+ assert.equal(agenda.status,200);
+ assert.equal(agenda.body.event.version,2);
+ assert.equal(agenda.body.event.agenda,'One\nTwo');
+ assert.equal(agenda.body.event.minutes,undefined);
+ assert.equal((await edit('minutes',{version:1,text:'Stale'})).status,409);
+
+ const minutes=await edit('minutes',{version:2,text:'Decision recorded.',agenda:'Ignore'});
+ assert.equal(minutes.status,200);
+ assert.equal(minutes.body.event.version,3);
+ const cleared=await edit('agenda',{version:3,text:''},admin);
+ assert.equal(cleared.status,200);
+ const {id,kind,version,updatedAt,...saved}=(await request('board',member)).body.records[0];
+ assert.equal(id,'legacy-meeting');
+ assert.equal(kind,'events');
+ assert.equal(version,4);
+ assert.ok(updatedAt);
+ assert.deepEqual(saved,{...original,agenda:'',minutes:'Decision recorded.'});
+ const {audit}=(await request('board',admin)).body;
+ assert.deepEqual(audit.filter(entry=>entry.target===id).map(({actor,action})=>[actor,action]),[
+  ['godol','update agenda'],['sgan','update minutes'],['sgan','update agenda']
+ ]);
+});
 test('reassignment revokes old access and redeemed reset revokes sessions',async t=>{const {db,request,account}=await setup(t);const admin=await account('noah'),member=await account('sgan','QA Member','qa@example.com');assert.equal((await request('invite',{method:'POST',...admin,data:{id:'sgan',name:'Replacement',email:'replacement@example.com'}})).status,201);assert.equal((await request('board',member)).status,401);assert.equal(db.prepare('SELECT password FROM users WHERE id=?').get('sgan').password,null);const reset=await request('invite',{method:'POST',...admin,data:{id:'noah',name:'Noah Alter',email:'noah@example.test'}});assert.equal((await request('board',admin)).status,200);const raw=new URL(reset.body.url).hash.slice(8);assert.equal((await request('activate',{method:'POST',data:{token:raw,password:password+'new'}})).status,200);assert.equal((await request('board',admin)).status,401);});
 test('bad credentials and rate limiting',async t=>{const {request}=await setup(t);for(let i=0;i<10;i++)assert.equal((await request('login',{method:'POST',data:{email:'nobody@example.com',password:'incorrect'}})).status,401);assert.equal((await request('login',{method:'POST',data:{email:'nobody@example.com',password:'incorrect'}})).status,429);});
 test('persistent records and assigned accounts survive reopening',async()=>{const dir=mkdtempSync(join(tmpdir(),'aza-test-'));try{const file=join(dir,'board.sqlite');let db=openDb(file);await makeInvite(db,'sgan','QA Member','qa@example.com');db.prepare('UPDATE users SET password=? WHERE id=?').run(passwordHash(password),'sgan');db.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('persistent-task','tasks',JSON.stringify(task('sgan')),1,'sgan',new Date().toISOString());db.close();db=openDb(file);assert.equal(db.prepare('SELECT name FROM users WHERE id=?').get('sgan').name,'QA Member');assert.equal(db.prepare('SELECT count(*) AS n FROM records').get().n,1);assert.equal(db.prepare('SELECT count(*) AS n FROM users').get().n,10);db.close();}finally{rmSync(dir,{recursive:true,force:true});}});
