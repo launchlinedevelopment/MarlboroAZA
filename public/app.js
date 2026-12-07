@@ -71,7 +71,7 @@ function renderMeetingText(section,event,editing=false){
  const value=event[key]??'';
  const currentEvent=()=>board.records.find(item=>item.id===event.id);
  section.innerHTML=`<div class="meeting-text-heading"><h3>${title}</h3>${
-  user.admin&&!editing?`<button type="button" class="btn secondary small">Edit ${label}</button>`:''
+  !editing?`<button type="button" class="btn secondary small">Edit ${label}</button>`:''
  }</div>${editing?`<form class="meeting-text-form">
   <label class="sr-only" for="meeting-${key}">${title}</label>
   <textarea id="meeting-${key}" name="text" maxlength="${max}"></textarea>

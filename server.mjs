@@ -116,7 +116,6 @@ export function createApp({db=openDb(),origin=process.env.APP_ORIGIN||'http://lo
  }
  if(sub==='agenda'||sub==='minutes'){
  if(kind!=='events'||req.method!=='POST')fail(405,'Method not allowed');
- if(!u.admin)fail(403,'Only admins can edit the agenda or minutes.');
  const {text,version}=(await body(req))??{};
  if(typeof text!=='string')fail(400,'Enter text or submit an empty value to clear it.');
  if(version!==old.version)fail(409,'The event changed while saving. Try again.');
